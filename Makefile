@@ -1043,6 +1043,10 @@ OBJS += src/mux_h1.o src/log.o						\
         src/httpclient_cli.o src/version.o src/ncbmbuf.o src/ech.o	\
         src/flt_decomp.o src/cfgparse-peers.o src/haterm.o
 
+# Trusted forwarders: trusted-hop parsing engine, its configuration parser
+# and the associated sample fetches/converters.
+OBJS += src/trusted.o src/cfgparse-trusted.o src/trusted_sample.o
+
 ifneq ($(TRACE),)
   OBJS += src/calltrace.o
 endif

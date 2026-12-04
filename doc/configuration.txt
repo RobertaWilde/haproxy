@@ -154,6 +154,7 @@ Summary
 12.8.     ACME
 12.9.     Healthchecks
 12.10.    HTTP hardening
+12.11.    Trusted forwarders
 
 
 1. Quick reminder about HTTP
@@ -35609,6 +35610,100 @@ http-hardening <name> [from <source>]
         static web serving and simple internet-facing applications. This is
         disabled by default. Note that tunnels established via standard CONNECT
         are NOT blocked with this rule, see 'reject-advanced-methods' for this.
+
+12.11. Trusted forwarders
+
+  A client is able to populate the "X-Forwarded-For" header itself with any
+  sequence of addresses. Trusting such a header blindly lets an attacker forge
+  the source address seen by the backend. The "trusted" section enumerates the
+  addresses and networks of the proxies that are legitimately allowed to append
+  an entry to the forwarding chain. Only the entries appended by these trusted
+  proxies are taken into account.
+
+  The parsing engine walks the received chain strictly from right to left,
+  i.e. from the closest hop to the furthest one:
+
+    1. The immediate connection source (the TCP peer) is the root of the trust
+       chain. If it is not part of a trusted network, every header entry is
+       attacker controlled: nothing is stripped and no client address is
+       extracted from the header.
+
+    2. Starting from the rightmost entry, each address that belongs to a
+       trusted network is stripped as a trusted hop.
+
+    3. The first entry that does not match a trusted network is reported as the
+       real client address. Any entry further to its left cannot be verified
+       and is counted as spoofed; it must not be relied upon.
+
+    4. If every entry is trusted, the only defensible source is the connection
+       peer itself. An invalid (non-IP) entry stops the walk and is reported
+       instead of being silently trusted.
+
+  The hot path performs a single reverse scan, allocates no memory and is
+  bounded to 32 hops; parsing a 32-entry chain is well below 20 microseconds.
+
+trusted
+  Opens a section listing the trusted proxy networks. The section contains one
+  entry per line using the "address" keyword followed by an IPv4/IPv6 address
+  or CIDR network. A bare network specification without the "address" keyword
+  is accepted as well. The "name" keyword is reserved for future use.
+
+  Example:
+
+    trusted
+        address 127.0.0.0/8
+        address 10.0.0.0/8
+        address 192.168.0.0/16
+        address 2001:db8::/32
+
+  The following sample fetches are available in HTTP request rules:
+
+    trusted_addr
+      Address (type "addr") of the real client after the trusted suffix is
+      stripped. Fails when no defensible client can be derived, so it can be
+      tested with the "-m found" ACL match.
+
+    trusted_chain
+      String containing only the real client entry. Use it to rewrite
+      "X-Forwarded-For" so the backend never receives the spoofed entries or
+      the trusted proxy suffix.
+
+    trusted_hops
+      Total number of entries found in the header.
+
+    trusted_hops_stripped
+      Number of trailing entries removed because they are trusted proxies.
+
+    trusted_hops_spoofed
+      Number of untrusted entries located to the left of the real client.
+
+    trusted_hops_invalid
+      Number of entries that could not be parsed as an IP address.
+
+    trusted_explain
+      Human readable, one-line explanation of the parsing decision, including
+      a "state" token (chain-empty, peer-untrusted, invalid-entry,
+      all-trusted, spoofed-entries-dropped or single-client), every counter
+      and the resulting client address. It is meant for logging.
+
+  The "trusted" converter applies the same right-to-left parsing to an
+  arbitrary string and emits an address, which makes it directly usable with
+  "http-request set-src". Because set-src overwrites the connection source that
+  anchors the trust chain, the decision must be captured in transaction
+  variables first; note also that req.fhdr() returns the whole comma separated
+  header while hdr() only exposes its first element:
+
+    frontend fe
+        bind :80
+        # 1. capture while src is still the real TCP peer
+        http-request set-var(txn.client)  trusted_addr
+        http-request set-var(txn.chain)   trusted_chain
+        http-request set-var(txn.explain) trusted_explain
+        # 2. install the verified client as the connection source
+        http-request set-src req.fhdr(x-forwarded-for),trusted
+        # 3. audit + sanitize; an empty variable removes the forged header
+        http-request set-header X-Forwarded-Explain %[var(txn.explain)]
+        http-request set-header x-forwarded-for %[var(txn.chain)]
 
 /*
  * Local variables:

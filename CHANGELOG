@@ -2,6 +2,9 @@ ChangeLog :
 ===========
 
 2026/12/02 : 3.6-dev0
+    - MINOR: trusted: add "trusted" section and right-to-left trusted-hop
+      X-Forwarded-For parsing with trusted_addr/trusted_chain/trusted_explain
+      sample fetches and the "trusted" converter
     - MINOR: version: mention that it's development again
 
 2026/12/02 : 3.5.0
