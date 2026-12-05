@@ -1043,6 +1043,10 @@ OBJS += src/mux_h1.o src/log.o						\
         src/httpclient_cli.o src/version.o src/ncbmbuf.o src/ech.o	\
         src/flt_decomp.o src/cfgparse-peers.o src/haterm.o
 
+# Multi-hop forwarding trust boundary: pure chain validator and the HAProxy
+# configuration, HTTP action and sample-fetch integration.
+OBJS += src/forward_trust.o src/forward_trust_rules.o
+
 ifneq ($(TRACE),)
   OBJS += src/calltrace.o
 endif

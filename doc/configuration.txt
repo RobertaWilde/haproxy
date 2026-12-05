@@ -154,6 +154,7 @@ Summary
 12.8.     ACME
 12.9.     Healthchecks
 12.10.    HTTP hardening
+12.11.    Forward trust boundaries
 
 
 1. Quick reminder about HTTP
@@ -35609,6 +35610,95 @@ http-hardening <name> [from <source>]
         static web serving and simple internet-facing applications. This is
         disabled by default. Note that tunnels established via standard CONNECT
         are NOT blocked with this rule, see 'reject-advanced-methods' for this.
+
+12.11. Forward trust boundaries
+
+  Multi-hop forwarding headers describe a sequence of proxies, but a value
+  supplied by a peer cannot be trusted merely because the first hop was
+  trusted. HAProxy can validate an explicit ordered chain made of
+  "hop order - proxy identity - trusted marker" records before forwarding a
+  request. The trusted marker is computed by HAProxy for every hop from the
+  configured hop limit and proxy identity allow-list; a marker carried in the
+  request is never accepted as authoritative.
+
+  The canonical request header is "X-Forwarded-Trust-Chain". Records are
+  separated by semicolons or commas and each record uses
+  "<hop-order>=<proxy-identity>" or "<hop-order>:<proxy-identity>":
+
+    X-Forwarded-Trust-Chain: 1=edge-a;2=proxy-b;3=proxy-c
+
+  The chain validator evaluates records in chain order and rejects the request
+  for the following boundary violations:
+
+    - the chain contains more hops than "forward-trust-max-hops", or a hop
+      order is outside the configured limit;
+    - an intermediate proxy identity is absent from the trusted identity
+      list;
+    - the chain is empty or contains no usable record;
+    - the same hop order appears more than once.
+
+  Every violation is mapped to a reason code and causes
+  "http-request forward-trust-check" to abort the stream and close the client
+  connection without forwarding the request to a backend. The pure validator
+  uses a fixed 64-record storage bound, defaults to a 32-hop policy and
+  performs no allocation on the validation hot path. Its standalone unit and
+  benchmark test, "tests/unit/forward-trust.sh", checks all boundary cases and
+  asserts that a 32-hop judgment stays below 20 microseconds.
+
+forward-trust-max-hops <count>
+  Global keyword defining the maximum accepted number of hops and the maximum
+  explicit hop order. The default is 32; the accepted range is 1 to 64. A
+  chain with 33 records under the default policy is rejected at the 33rd hop.
+
+forward-trust-proxy <identity>
+  Global keyword adding one trusted proxy identity. Identities are exact,
+  case-sensitive tokens such as "edge-a", "proxy-b" or an IP literal. Each
+  identity may be at most 128 bytes. Repeat the keyword for every legitimate
+  forwarding proxy. Duplicate identities are accepted and ignored.
+
+http-request forward-trust-check [header <name>] [if|unless <condition>]
+  Evaluates the ordered trust chain in the request header named by <name>,
+  which defaults to "X-Forwarded-Trust-Chain". On success the rule continues.
+  On any boundary violation it performs the same silent abort as
+  "http-request reject": no backend request is sent and the client connection
+  is terminated. The rule can be combined with normal ACL conditions.
+
+  The following sample fetches expose the latest evaluation for the default
+  header and can be used in response headers, logs or conditional rules:
+
+    forward_trust_reason
+      String reason: "ok", "empty-chain", "too-many-hops",
+      "unknown-proxy-identity", "duplicate-hop", "bad-hop-order",
+      "empty-proxy-identity", "identity-too-long" or "invalid-policy".
+
+    forward_trust_decision
+      String decision: "allow" or "drop".
+
+    forward_trust_hops
+      Number of records parsed from the chain.
+
+    forward_trust_trusted_hops
+      Number of hops whose identity matched the trusted policy before the
+      first failure.
+
+    forward_trust_failed_order
+      Hop order associated with the first failed record, or zero when no
+      order is available.
+
+  Example:
+
+    global
+        forward-trust-max-hops 32
+        forward-trust-proxy edge-a
+        forward-trust-proxy proxy-b
+
+    frontend fe
+        bind :8080
+        http-request forward-trust-check
+        default_backend app
+
+        http-request set-header X-Trust-Reason "%[forward_trust_reason]"
+        http-request set-header X-Trust-Hops   "%[forward_trust_hops]"
 
 /*
  * Local variables:

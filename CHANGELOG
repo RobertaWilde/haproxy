@@ -2,6 +2,9 @@ ChangeLog :
 ===========
 
 2026/12/02 : 3.6-dev0
+    - MINOR: forward-trust: add ordered hop/proxy-identity/trusted-marker chain
+      validation, global trust boundary policy, forward-trust-check drop action
+      and forward_trust_* diagnostic fetches
     - MINOR: version: mention that it's development again
 
 2026/12/02 : 3.5.0

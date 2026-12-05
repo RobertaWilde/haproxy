@@ -1,0 +1,114 @@
+varnishtest "Multi-hop forwarding trust boundary chain enforcement"
+
+# The trust chain is an explicit ordered list of proxy identities:
+#   <hop-order>=<proxy-identity>[;<hop-order>=<proxy-identity>...]
+# The engine rebuilds the trusted marker for every hop from the global
+# forward-trust policy. A claimed marker carried by the request is never
+# trusted. The configured test limit is three hops so the boundary cases stay
+# small; the 32-hop performance limit is covered by tests/unit/forward-trust.sh.
+
+feature ignore_unknown_macro
+
+server s1 {
+	rxreq
+	expect req.http.x-forwarded-trust-chain == "1=edge-a;2=proxy-b;3=proxy-c"
+	txresp
+} -start
+
+haproxy h1 -conf {
+    global
+    .if feature(THREAD)
+        thread-groups 1
+    .endif
+
+    forward-trust-max-hops 3
+    forward-trust-proxy edge-a
+    forward-trust-proxy proxy-b
+    forward-trust-proxy proxy-c
+
+    defaults
+        mode http
+        timeout connect "${HAPROXY_TEST_TIMEOUT-5s}"
+        timeout client  "${HAPROXY_TEST_TIMEOUT-5s}"
+        timeout server  "${HAPROXY_TEST_TIMEOUT-5s}"
+
+    frontend fe_enforce
+        bind "fd@${fe_enforce}"
+        http-request forward-trust-check
+        default_backend be1
+
+    backend be1
+        server s1 ${s1_addr}:${s1_port}
+
+    frontend fe_diag
+        bind "fd@${fe_diag}"
+        http-request return status 200 hdr x-ft-reason "%[forward_trust_reason]" hdr x-ft-decision "%[forward_trust_decision]" hdr x-ft-hops "%[forward_trust_hops]" hdr x-ft-trusted "%[forward_trust_trusted_hops]" hdr x-ft-order "%[forward_trust_failed_order]"
+} -start
+
+client c_diag -connect ${h1_fe_diag_sock} {
+    txreq -url "/" -hdr "X-Forwarded-Trust-Chain: 1=edge-a;2=proxy-b;3=proxy-c"
+    rxresp
+    expect resp.status == 200
+    expect resp.http.x-ft-reason == "ok"
+    expect resp.http.x-ft-decision == "allow"
+    expect resp.http.x-ft-hops == "3"
+    expect resp.http.x-ft-trusted == "3"
+    expect resp.http.x-ft-order == "0"
+
+    txreq -url "/" -hdr "X-Forwarded-Trust-Chain: "
+    rxresp
+    expect resp.http.x-ft-reason == "empty-chain"
+    expect resp.http.x-ft-decision == "drop"
+    expect resp.http.x-ft-hops == "0"
+    expect resp.http.x-ft-order == "0"
+
+    txreq -url "/" -hdr "X-Forwarded-Trust-Chain: 1=edge-a;2=proxy-b;3=proxy-c;4=edge-a"
+    rxresp
+    expect resp.http.x-ft-reason == "too-many-hops"
+    expect resp.http.x-ft-decision == "drop"
+    expect resp.http.x-ft-hops == "4"
+    expect resp.http.x-ft-trusted == "3"
+    expect resp.http.x-ft-order == "4"
+
+    txreq -url "/" -hdr "X-Forwarded-Trust-Chain: 1=edge-a;2=rogue-middle;3=proxy-c"
+    rxresp
+    expect resp.http.x-ft-reason == "unknown-proxy-identity"
+    expect resp.http.x-ft-decision == "drop"
+    expect resp.http.x-ft-hops == "3"
+    expect resp.http.x-ft-trusted == "1"
+    expect resp.http.x-ft-order == "2"
+
+    txreq -url "/" -hdr "X-Forwarded-Trust-Chain: 1=edge-a;2=proxy-b;2=proxy-c"
+    rxresp
+    expect resp.http.x-ft-reason == "duplicate-hop"
+    expect resp.http.x-ft-decision == "drop"
+    expect resp.http.x-ft-hops == "3"
+    expect resp.http.x-ft-trusted == "2"
+    expect resp.http.x-ft-order == "2"
+} -run
+
+client c_valid -connect ${h1_fe_enforce_sock} {
+    txreq -url "/" -hdr "X-Forwarded-Trust-Chain: 1=edge-a;2=proxy-b;3=proxy-c"
+    rxresp
+    expect resp.status == 200
+} -run
+
+client c_empty -connect ${h1_fe_enforce_sock} {
+    txreq -url "/" -hdr "X-Forwarded-Trust-Chain: "
+    expect_close
+} -run
+
+client c_too_many -connect ${h1_fe_enforce_sock} {
+    txreq -url "/" -hdr "X-Forwarded-Trust-Chain: 1=edge-a;2=proxy-b;3=proxy-c;4=edge-a"
+    expect_close
+} -run
+
+client c_unknown -connect ${h1_fe_enforce_sock} {
+    txreq -url "/" -hdr "X-Forwarded-Trust-Chain: 1=edge-a;2=rogue-middle;3=proxy-c"
+    expect_close
+} -run
+
+client c_duplicate -connect ${h1_fe_enforce_sock} {
+    txreq -url "/" -hdr "X-Forwarded-Trust-Chain: 1=edge-a;2=proxy-b;2=proxy-c"
+    expect_close
+} -run
